@@ -1,0 +1,3 @@
+{
+  "$comment": "Vercel غير مناسب لهذا التطبيق كما هو: دوال serverless بلا قرص دائم، فملف SQLite لا يبقى. استعمل Render، أو انقل قاعدة البيانات إلى Supabase/PostgreSQL أولا (انظر README)."
+}
