@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>حجز المواعيد | الحلاقين والعيادات</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>📅 حجز المواعيد</h1>
+  <p>احجز عند الحلاق أو العيادة في ثواني، بلا مكالمات</p>
+</header>
+<nav id="tabs">
+  <button data-view="book" class="active">احجز</button>
+  <button data-view="mine">حجوزاتي</button>
+  <button data-view="admin">الإدارة</button>
+</nav>
+<main>
+  <section id="view-book">
+    <div id="businesses" class="grid"></div>
+    <div id="booking-box" class="card hidden">
+      <h2 id="booking-title"></h2>
+      <label>الخدمة <select id="sel-service"></select></label>
+      <label id="staff-wrap">الحلاق / الطبيب <select id="sel-staff"></select></label>
+      <label>اليوم <input type="date" id="inp-date"></label>
+      <div id="slots" class="slots"></div>
+      <label>الاسم <input id="inp-name" autocomplete="name" placeholder="اسمك الكامل"></label>
+      <label>رقم الهاتف <input id="inp-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="0550 12 34 56" dir="ltr" style="text-align:right"></label>
+      <button id="btn-book" class="primary">تأكيد الحجز</button>
+      <p id="book-msg" class="msg"></p>
+    </div>
+  </section>
+  <section id="view-mine" class="hidden">
+    <div class="card">
+      <h2>حجوزاتي</h2>
+      <label>رقم الهاتف <input id="mine-phone" type="tel" inputmode="tel" placeholder="0550 12 34 56" dir="ltr" style="text-align:right"></label>
+      <button id="btn-mine" class="primary">عرض حجوزاتي</button>
+      <div id="mine-list"></div>
+    </div>
+  </section>
+  <section id="view-admin" class="hidden">
+    <div id="auth-box" class="card">
+      <div class="row">
+        <button id="tab-login" class="chip active">تسجيل الدخول</button>
+        <button id="tab-register" class="chip">محل جديد</button>
+      </div>
+      <form id="form-login">
+        <label>البريد الإلكتروني <input id="login-email" type="email" required autocomplete="email" dir="ltr" style="text-align:right"></label>
+        <label>كلمة السر <input id="login-pass" type="password" required autocomplete="current-password"></label>
+        <button class="primary">دخول</button>
+      </form>
+      <form id="form-register" class="hidden">
+        <label>النوع <select id="reg-type"><option value="barbershop">صالون حلاقة</option><option value="clinic">عيادة</option></select></label>
+        <label>اسم المحل <input id="reg-name" required placeholder="صالون النور"></label>
+        <label>رقم الهاتف <input id="reg-phone" type="tel" inputmode="tel" required placeholder="0550 12 34 56" dir="ltr" style="text-align:right"></label>
+        <label>العنوان <input id="reg-address" placeholder="الحي، المدينة"></label>
+        <label>البريد الإلكتروني <input id="reg-email" type="email" required autocomplete="email" dir="ltr" style="text-align:right"></label>
+        <label>كلمة السر (8 أحرف على الأقل) <input id="reg-pass" type="password" required minlength="8" autocomplete="new-password"></label>
+        <button class="primary">إنشاء المحل</button>
+      </form>
+      <p id="auth-msg" class="msg"></p>
+    </div>
+    <div id="admin-box" class="hidden">
+      <div class="card">
+        <div class="row spread"><h2 id="admin-title"></h2><button id="btn-logout" class="chip">خروج</button></div>
+        <div id="stats" class="stats"></div>
+        <div class="row">
+          <select id="filter-status">
+            <option value="">كل الحالات</option><option value="pending">في الانتظار</option>
+            <option value="confirmed">مؤكد</option><option value="done">تمت الخدمة</option>
+            <option value="cancelled">ملغي</option><option value="no_show">لم يحضر</option>
+          </select>
+          <input type="date" id="filter-date">
+          <button id="btn-refresh" class="chip">تحديث</button>
+        </div>
+        <div id="admin-list"></div>
+      </div>
+      <div class="card">
+        <h3>الخدمات</h3><div id="services-list"></div>
+        <form id="form-service" class="row wrap">
+          <input id="svc-name" placeholder="اسم الخدمة" required>
+          <input id="svc-price" type="number" min="0" placeholder="السعر دج" required>
+          <input id="svc-dur" type="number" min="5" step="5" placeholder="المدة دقيقة" required>
+          <button class="chip">+ خدمة</button>
+        </form>
+        <h3>الموظفون</h3><div id="staff-list"></div>
+        <form id="form-staff" class="row wrap">
+          <input id="staff-name" placeholder="الاسم" required>
+          <input id="staff-role" placeholder="الدور (حلاق/طبيب)">
+          <button class="chip">+ موظف</button>
+        </form>
+      </div>
+      <div class="card">
+        <h3>إعدادات المحل</h3>
+        <form id="form-settings">
+          <label>الاسم <input id="set-name" required></label>
+          <label>الهاتف <input id="set-phone" type="tel" inputmode="tel" required dir="ltr" style="text-align:right"></label>
+          <label>العنوان <input id="set-address"></label>
+          <div class="row wrap">
+            <label>الفتح <input id="set-open" type="time" required></label>
+            <label>الغلق <input id="set-close" type="time" required></label>
+            <label>استراحة من <input id="set-break-start" type="time"></label>
+            <label>إلى <input id="set-break-end" type="time"></label>
+          </div>
+          <div>أيام الإغلاق: <span id="closed-days"></span></div>
+          <button class="primary">حفظ الإعدادات</button>
+          <p id="set-msg" class="msg"></p>
+        </form>
+      </div>
+    </div>
+  </section>
+</main>
+<footer>تطبيق حجز مواعيد للحلاقين والعيادات</footer>
+<script src="/app.js"></script>
+</body>
+</html>
