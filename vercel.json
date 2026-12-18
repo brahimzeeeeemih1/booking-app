@@ -1,3 +1,4 @@
 {
-  "$comment": "Vercel غير مناسب لهذا التطبيق كما هو: دوال serverless بلا قرص دائم، فملف SQLite لا يبقى. استعمل Render، أو انقل قاعدة البيانات إلى Supabase/PostgreSQL أولا (انظر README)."
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [{ "source": "/(.*)", "destination": "/api/index.js" }]
 }

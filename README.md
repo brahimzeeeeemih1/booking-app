@@ -95,3 +95,15 @@ booking-app/
 ├── render.yaml      إعداد Render الجاهز
 └── .env.example     مثال متغيرات البيئة
 ```
+
+## النشر على Vercel (مجاني) + Turso
+
+Vercel دوال serverless بلا قرص دائم، فالبيانات تعيش في **Turso** (SQLite سحابي، خطة مجانية):
+
+1. أنشئ حسابا في [turso.tech](https://turso.tech) (تسجيل بـGitHub)، أنشئ قاعدة `booking`، وانسخ **Database URL** و**Auth Token**.
+2. أنشئ حسابا في [vercel.com](https://vercel.com) بـGitHub، **Add New → Project** واختر مستودع `booking-app`.
+3. في **Environment Variables** أضف: `JWT_SECRET` (طويل عشوائي)، `TURSO_DATABASE_URL`، `TURSO_AUTH_TOKEN`، `NODE_ENV=production`.
+4. **Deploy**. ملف `vercel.json` يوجّه كل الطلبات إلى `api/index.js` (نفس Express)، والجداول تنشأ وحدها أول طلب.
+5. افتح الرابط `https://booking-app-xxxx.vercel.app` وسجل أول محل وجرب حجزا.
+
+بلا متغيرات Turso يخدم التطبيق على `/tmp` المؤقت — للتجربة برك، البيانات تضيع.
