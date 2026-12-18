@@ -11,6 +11,12 @@ const { z } = require('zod');
 const db = require('./db');
 
 const app = express();
+// Express 4 لا يلتقط أخطاء async handlers: نلفّها لتصل لمعالج الأخطاء
+for (const m of ['get','post','put','patch','delete']) {
+  const orig = app[m].bind(app);
+  app[m] = (path, ...handlers) => orig(path, ...handlers.map(h =>
+    h.length >= 4 ? h : (req, res, next) => Promise.resolve(h(req, res, next)).catch(next)));
+}
 const PORT = process.env.PORT || 3000;
 const SECRET = process.env.JWT_SECRET;
 if (!SECRET || SECRET.length < 32) {
@@ -103,19 +109,23 @@ const registerSchema = z.object({
 });
 app.post('/api/auth/register', loginLimiter, async (req, res) => {
   const data = parseBody(registerSchema, req, res); if (!data) return;
-  if (db.prepare('SELECT id FROM users WHERE email=?').get(data.email.toLowerCase()))
+  if (await db.prepare('SELECT id FROM users WHERE email=?').get(data.email.toLowerCase()))
     return res.status(409).json({ error: 'البريد مسجل من قبل' });
   const hash = await bcrypt.hash(data.password, 12);
-  const tx = db.transaction(() => {
-    const biz = db.prepare('INSERT INTO businesses(type,name,phone,address) VALUES(?,?,?,?)')
-      .run(data.type, data.name, data.phone, data.address);
-    const user = db.prepare('INSERT INTO users(business_id,email,password_hash) VALUES(?,?,?)')
-      .run(biz.lastInsertRowid, data.email.toLowerCase(), hash);
-    const ins = db.prepare('INSERT INTO services(business_id,name,price_dzd,duration_min) VALUES(?,?,?,?)');
-    for (const [n, p, d] of TEMPLATE_SERVICES[data.type]) ins.run(biz.lastInsertRowid, n, p, d);
-    return { businessId: biz.lastInsertRowid, userId: user.lastInsertRowid };
-  });
-  const { businessId, userId } = tx();
+  const biz = await db.prepare('INSERT INTO businesses(type,name,phone,address) VALUES(?,?,?,?)')
+    .run(data.type, data.name, data.phone, data.address);
+  const businessId = biz.lastInsertRowid;
+  let userId;
+  try {
+    const user = await db.prepare('INSERT INTO users(business_id,email,password_hash) VALUES(?,?,?)')
+      .run(businessId, data.email.toLowerCase(), hash);
+    userId = user.lastInsertRowid;
+    for (const [n, pr, d] of TEMPLATE_SERVICES[data.type])
+      await db.prepare('INSERT INTO services(business_id,name,price_dzd,duration_min) VALUES(?,?,?,?)').run(businessId, n, pr, d);
+  } catch (e) {
+    await db.prepare('DELETE FROM businesses WHERE id=?').run(businessId).catch(() => {});
+    throw e;
+  }
   setAuthCookie(res, signToken({ id: userId, business_id: businessId, role: 'owner' }));
   res.status(201).json({ ok: true, businessId });
 });
@@ -123,38 +133,38 @@ app.post('/api/auth/register', loginLimiter, async (req, res) => {
 const loginSchema = z.object({ email: z.string().trim().email(), password: z.string().min(1).max(100) });
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const data = parseBody(loginSchema, req, res); if (!data) return;
-  const user = db.prepare('SELECT * FROM users WHERE email=?').get(data.email.toLowerCase());
+  const user = await db.prepare('SELECT * FROM users WHERE email=?').get(data.email.toLowerCase());
   const ok = user && await bcrypt.compare(data.password, user.password_hash);
   if (!ok) return res.status(401).json({ error: 'البريد أو كلمة السر غلط' });
   setAuthCookie(res, signToken(user));
   res.json({ ok: true, businessId: user.business_id });
 });
-app.post('/api/auth/logout', (req, res) => { res.clearCookie('token', { path: '/' }); res.json({ ok: true }); });
-app.get('/api/me', auth, (req, res) => {
-  const biz = db.prepare('SELECT * FROM businesses WHERE id=?').get(req.user.businessId);
+app.post('/api/auth/logout', async (req, res) => { res.clearCookie('token', { path: '/' }); res.json({ ok: true }); });
+app.get('/api/me', auth, async (req, res) => {
+  const biz = await db.prepare('SELECT * FROM businesses WHERE id=?').get(req.user.businessId);
   res.json({ business: biz });
 });
 
 // ---------- public ----------
-app.get('/api/businesses', (req, res) => {
-  res.json(db.prepare('SELECT id,type,name,phone,address,open_time,close_time FROM businesses ORDER BY id DESC').all());
+app.get('/api/businesses', async (req, res) => {
+  res.json(await db.prepare('SELECT id,type,name,phone,address,open_time,close_time FROM businesses ORDER BY id DESC').all());
 });
-app.get('/api/businesses/:id', (req, res) => {
-  const biz = db.prepare('SELECT * FROM businesses WHERE id=?').get(req.params.id);
+app.get('/api/businesses/:id', async (req, res) => {
+  const biz = await db.prepare('SELECT * FROM businesses WHERE id=?').get(req.params.id);
   if (!biz) return res.status(404).json({ error: 'المحل غير موجود' });
-  biz.services = db.prepare('SELECT * FROM services WHERE business_id=? AND active=1').all(biz.id);
-  biz.staff = db.prepare('SELECT * FROM staff WHERE business_id=? AND active=1').all(biz.id);
+  biz.services = await db.prepare('SELECT * FROM services WHERE business_id=? AND active=1').all(biz.id);
+  biz.staff = await db.prepare('SELECT * FROM staff WHERE business_id=? AND active=1').all(biz.id);
   res.json(biz);
 });
 
-function availability(biz, service, staffId, date) {
+async function availability(biz, service, staffId, date) {
   const day = new Date(date + 'T12:00:00').getDay();
   const closed = JSON.parse(biz.closed_days || '[5]');
   if (closed.includes(day)) return [];
   const open = toMin(biz.open_time), close = toMin(biz.close_time);
   const bStart = biz.break_start ? toMin(biz.break_start) : null;
   const bEnd = biz.break_end ? toMin(biz.break_end) : null;
-  const taken = db.prepare(
+  const taken = await db.prepare(
     `SELECT start_time,end_time FROM bookings WHERE business_id=? AND date=? AND status IN ('pending','confirmed','done')
      AND (staff_id IS ? OR (? IS NULL AND staff_id IS NULL))`
   ).all(biz.id, date, staffId, staffId);
@@ -170,13 +180,13 @@ function availability(biz, service, staffId, date) {
   }
   return slots;
 }
-app.get('/api/businesses/:id/availability', (req, res) => {
+app.get('/api/businesses/:id/availability', async (req, res) => {
   const { date, serviceId, staffId } = req.query;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'تاريخ غير صحيح' });
-  const biz = db.prepare('SELECT * FROM businesses WHERE id=?').get(req.params.id);
-  const service = db.prepare('SELECT * FROM services WHERE id=? AND business_id=? AND active=1').get(serviceId, req.params.id);
+  const biz = await db.prepare('SELECT * FROM businesses WHERE id=?').get(req.params.id);
+  const service = await db.prepare('SELECT * FROM services WHERE id=? AND business_id=? AND active=1').get(serviceId, req.params.id);
   if (!biz || !service) return res.status(404).json({ error: 'المحل أو الخدمة غير موجودة' });
-  res.json({ slots: availability(biz, service, staffId ? Number(staffId) : null, date) });
+  res.json({ slots: await availability(biz, service, staffId ? Number(staffId) : null, date) });
 });
 
 const bookingSchema = z.object({
@@ -188,36 +198,36 @@ const bookingSchema = z.object({
   name: z.string().trim().min(2).max(60),
   phone: phoneSchema,
 });
-app.post('/api/bookings', bookingLimiter, (req, res) => {
+app.post('/api/bookings', bookingLimiter, async (req, res) => {
   const data = parseBody(bookingSchema, req, res); if (!data) return;
-  const biz = db.prepare('SELECT * FROM businesses WHERE id=?').get(data.businessId);
-  const service = db.prepare('SELECT * FROM services WHERE id=? AND business_id=? AND active=1').get(data.serviceId, data.businessId);
+  const biz = await db.prepare('SELECT * FROM businesses WHERE id=?').get(data.businessId);
+  const service = await db.prepare('SELECT * FROM services WHERE id=? AND business_id=? AND active=1').get(data.serviceId, data.businessId);
   if (!biz || !service) return res.status(404).json({ error: 'المحل أو الخدمة غير موجودة' });
-  if (data.staffId && !db.prepare('SELECT id FROM staff WHERE id=? AND business_id=? AND active=1').get(data.staffId, data.businessId))
+  if (data.staffId && !await db.prepare('SELECT id FROM staff WHERE id=? AND business_id=? AND active=1').get(data.staffId, data.businessId))
     return res.status(400).json({ error: 'الموظف غير موجود' });
-  if (!availability(biz, service, data.staffId, data.date).includes(data.time))
+  if (!(await availability(biz, service, data.staffId, data.date)).includes(data.time))
     return res.status(409).json({ error: 'هذا الوقت محجوز أو غير متاح، اختر وقتا آخر' });
   const end = toTime(toMin(data.time) + service.duration_min);
-  const r = db.prepare(
+  const r = await db.prepare(
     'INSERT INTO bookings(business_id,service_id,staff_id,customer_name,customer_phone,date,start_time,end_time) VALUES(?,?,?,?,?,?,?,?)'
   ).run(data.businessId, data.serviceId, data.staffId, data.name, data.phone, data.date, data.time, end);
   res.status(201).json({ ok: true, bookingId: r.lastInsertRowid, endTime: end });
 });
 
-app.get('/api/my-bookings', (req, res) => {
+app.get('/api/my-bookings', async (req, res) => {
   const phone = normalizePhone(req.query.phone || '');
   if (!phone) return res.status(400).json({ error: 'رقم هاتف جزائري غير صحيح' });
-  res.json(db.prepare(
+  res.json(await db.prepare(
     `SELECT b.*, biz.name AS business_name, s.name AS service_name, st.name AS staff_name
      FROM bookings b JOIN businesses biz ON biz.id=b.business_id
      JOIN services s ON s.id=b.service_id LEFT JOIN staff st ON st.id=b.staff_id
      WHERE b.customer_phone=? ORDER BY b.date DESC, b.start_time DESC LIMIT 50`
   ).all(phone));
 });
-app.post('/api/my-bookings/:id/cancel', (req, res) => {
+app.post('/api/my-bookings/:id/cancel', async (req, res) => {
   const phone = normalizePhone((req.body || {}).phone || '');
   if (!phone) return res.status(400).json({ error: 'رقم هاتف جزائري غير صحيح' });
-  const r = db.prepare(
+  const r = await db.prepare(
     "UPDATE bookings SET status='cancelled' WHERE id=? AND customer_phone=? AND status IN ('pending','confirmed')"
   ).run(req.params.id, phone);
   if (!r.changes) return res.status(404).json({ error: 'الحجز غير موجود أو لا يمكن إلغاؤه' });
@@ -225,7 +235,7 @@ app.post('/api/my-bookings/:id/cancel', (req, res) => {
 });
 
 // ---------- admin ----------
-app.get('/api/admin/bookings', auth, (req, res) => {
+app.get('/api/admin/bookings', auth, async (req, res) => {
   const { status, date } = req.query;
   let sql = `SELECT b.*, s.name AS service_name, s.price_dzd, st.name AS staff_name
     FROM bookings b JOIN services s ON s.id=b.service_id LEFT JOIN staff st ON st.id=b.staff_id
@@ -234,19 +244,19 @@ app.get('/api/admin/bookings', auth, (req, res) => {
   if (status) { sql += ' AND b.status=?'; args.push(status); }
   if (date) { sql += ' AND b.date=?'; args.push(date); }
   sql += ' ORDER BY b.date, b.start_time LIMIT 200';
-  res.json(db.prepare(sql).all(...args));
+  res.json(await db.prepare(sql).all(...args));
 });
-app.patch('/api/admin/bookings/:id', auth, (req, res) => {
+app.patch('/api/admin/bookings/:id', auth, async (req, res) => {
   const schema = z.object({ status: z.enum(['pending', 'confirmed', 'cancelled', 'done', 'no_show']) });
   const data = parseBody(schema, req, res); if (!data) return;
-  const r = db.prepare('UPDATE bookings SET status=? WHERE id=? AND business_id=?')
+  const r = await db.prepare('UPDATE bookings SET status=? WHERE id=? AND business_id=?')
     .run(data.status, req.params.id, req.user.businessId);
   if (!r.changes) return res.status(404).json({ error: 'الحجز غير موجود' });
   res.json({ ok: true });
 });
-app.get('/api/admin/stats', auth, (req, res) => {
+app.get('/api/admin/stats', auth, async (req, res) => {
   const today = new Date().toISOString().slice(0, 10);
-  const row = db.prepare(
+  const row = await db.prepare(
     `SELECT COUNT(*) AS total,
       SUM(CASE WHEN date=? THEN 1 ELSE 0 END) AS today,
       SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending,
@@ -263,9 +273,9 @@ const settingsSchema = z.object({
   break_end: z.string().regex(timeRe).nullable().optional(),
   closed_days: z.array(z.number().int().min(0).max(6)).max(7),
 });
-app.put('/api/admin/settings', auth, (req, res) => {
+app.put('/api/admin/settings', auth, async (req, res) => {
   const data = parseBody(settingsSchema, req, res); if (!data) return;
-  db.prepare(`UPDATE businesses SET name=?,phone=?,address=?,open_time=?,close_time=?,break_start=?,break_end=?,closed_days=? WHERE id=?`)
+  await db.prepare(`UPDATE businesses SET name=?,phone=?,address=?,open_time=?,close_time=?,break_start=?,break_end=?,closed_days=? WHERE id=?`)
     .run(data.name, data.phone, data.address, data.open_time, data.close_time,
       data.break_start || null, data.break_end || null, JSON.stringify(data.closed_days), req.user.businessId);
   res.json({ ok: true });
@@ -275,42 +285,42 @@ const serviceSchema = z.object({
   price_dzd: z.number().int().min(0).max(1000000),
   duration_min: z.number().int().min(5).max(480),
 });
-app.post('/api/admin/services', auth, (req, res) => {
+app.post('/api/admin/services', auth, async (req, res) => {
   const data = parseBody(serviceSchema, req, res); if (!data) return;
-  const r = db.prepare('INSERT INTO services(business_id,name,price_dzd,duration_min) VALUES(?,?,?,?)')
+  const r = await db.prepare('INSERT INTO services(business_id,name,price_dzd,duration_min) VALUES(?,?,?,?)')
     .run(req.user.businessId, data.name, data.price_dzd, data.duration_min);
   res.status(201).json({ id: r.lastInsertRowid });
 });
-app.put('/api/admin/services/:id', auth, (req, res) => {
+app.put('/api/admin/services/:id', auth, async (req, res) => {
   const data = parseBody(serviceSchema.extend({ active: z.boolean().optional() }), req, res); if (!data) return;
-  const r = db.prepare('UPDATE services SET name=?,price_dzd=?,duration_min=?,active=? WHERE id=? AND business_id=?')
+  const r = await db.prepare('UPDATE services SET name=?,price_dzd=?,duration_min=?,active=? WHERE id=? AND business_id=?')
     .run(data.name, data.price_dzd, data.duration_min, data.active === false ? 0 : 1, req.params.id, req.user.businessId);
   if (!r.changes) return res.status(404).json({ error: 'الخدمة غير موجودة' });
   res.json({ ok: true });
 });
-app.delete('/api/admin/services/:id', auth, (req, res) => {
-  db.prepare('UPDATE services SET active=0 WHERE id=? AND business_id=?').run(req.params.id, req.user.businessId);
+app.delete('/api/admin/services/:id', auth, async (req, res) => {
+  await db.prepare('UPDATE services SET active=0 WHERE id=? AND business_id=?').run(req.params.id, req.user.businessId);
   res.json({ ok: true });
 });
 const staffSchema = z.object({ name: z.string().trim().min(2).max(60), role: z.string().trim().max(40).optional().default('') });
-app.post('/api/admin/staff', auth, (req, res) => {
+app.post('/api/admin/staff', auth, async (req, res) => {
   const data = parseBody(staffSchema, req, res); if (!data) return;
-  const r = db.prepare('INSERT INTO staff(business_id,name,role) VALUES(?,?,?)')
+  const r = await db.prepare('INSERT INTO staff(business_id,name,role) VALUES(?,?,?)')
     .run(req.user.businessId, data.name, data.role);
   res.status(201).json({ id: r.lastInsertRowid });
 });
-app.delete('/api/admin/staff/:id', auth, (req, res) => {
-  db.prepare('UPDATE staff SET active=0 WHERE id=? AND business_id=?').run(req.params.id, req.user.businessId);
+app.delete('/api/admin/staff/:id', auth, async (req, res) => {
+  await db.prepare('UPDATE staff SET active=0 WHERE id=? AND business_id=?').run(req.params.id, req.user.businessId);
   res.json({ ok: true });
 });
-app.get('/api/admin/catalog', auth, (req, res) => {
+app.get('/api/admin/catalog', auth, async (req, res) => {
   res.json({
-    services: db.prepare('SELECT * FROM services WHERE business_id=? ORDER BY id').all(req.user.businessId),
-    staff: db.prepare('SELECT * FROM staff WHERE business_id=? ORDER BY id').all(req.user.businessId),
+    services: await db.prepare('SELECT * FROM services WHERE business_id=? ORDER BY id').all(req.user.businessId),
+    staff: await db.prepare('SELECT * FROM staff WHERE business_id=? ORDER BY id').all(req.user.businessId),
   });
 });
 
-app.get('/api/health', (req, res) => res.json({ ok: true }));
+app.get('/api/health', async (req, res) => res.json({ ok: true }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'غير موجود' }));
 app.use((err, req, res, next) => { console.error(err.message); res.status(500).json({ error: 'خطأ في الخادم' }); });
 
